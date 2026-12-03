@@ -1,13 +1,11 @@
-from google import genai
-from google.genai import types
-from pydantic import BaseModel, Field
+"""AI 业务服务：每个功能的提示词与默认模型配置。模型调用统一经 llm_provider 适配层。"""
 from typing import List, Optional
-import os
 import json
-import io
-import wave
-import base64
-from dotenv import load_dotenv
+import os
+from llm_provider import (
+    ChatMessage, LLMError, PROVIDER_GEMINI, PROVIDER_OPENAI,
+    configured_providers, generate_json, generate_text,
+)
 from schemas import (
     AnalysisResult, AnalysisRequest,
     DictionaryResult, LookupRequest,
@@ -21,36 +19,32 @@ from schemas import (
     ThinkingLevel
 )
 
-try:
-    load_dotenv()
-except Exception as e:
-    print(f"Warning: Could not load .env file: {e}")
-
-api_key = os.getenv("GEMINI_API_KEY")
-if not api_key:
-    print("Warning: GEMINI_API_KEY not found in environment. AI features will fail.")
-    api_key = "MISSING_API_KEY"  # pragma: allowlist secret (无密钥占位，未调用外部服务)
-
-# Global default client
-default_client = genai.Client(api_key=api_key)
-
-def get_client(user_api_key: Optional[str] = None):
-    """根据是否提供用户 API Key 返回对应的 Client"""
-    if user_api_key:
-        return genai.Client(api_key=user_api_key)
-    return default_client
-
-# --- Existing Subtitle Logic ---
-
-# --- SmashEnglish Logic ---
-
 # --- Model Configuration Central ---
+# 模型名决定走哪个后端（gemini-* → Gemini，其余 → OpenAI 兼容）。
+# 整体切换厂商只改环境变量 LLM_DEFAULT_MODEL / LLM_LITE_MODEL，例如都设成 gemini-3-flash-preview。
 
-DEFAULT_MODEL = 'gemini-3-flash-preview'
-LITE_MODEL = 'gemini-3.1-flash-lite-preview'
-LIVE_MODEL = 'gemini-3.1-flash-live-preview'
+DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro']
+GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']
+DEFAULT_MODEL = os.getenv('LLM_DEFAULT_MODEL', 'deepseek-flash')
+LITE_MODEL = os.getenv('LLM_LITE_MODEL', DEFAULT_MODEL)
 THINKING_LEVELS = {'default', 'minimal', 'low', 'medium', 'high'}
-STANDARD_MODEL_OPTIONS = [DEFAULT_MODEL, LITE_MODEL]
+
+
+def _available_models() -> List[str]:
+    """只列出服务端配了 Key 的厂商模型；默认模型始终在列表里。"""
+    providers = configured_providers() or {PROVIDER_OPENAI, PROVIDER_GEMINI}
+    models = []
+    if PROVIDER_OPENAI in providers:
+        models += DEEPSEEK_MODELS
+    if PROVIDER_GEMINI in providers:
+        models += GEMINI_MODELS
+    for model in (DEFAULT_MODEL, LITE_MODEL):
+        if model not in models:
+            models.insert(0, model)
+    return models
+
+
+STANDARD_MODEL_OPTIONS = _available_models()
 FEATURE_CONFIGS = {
     'analysis': {
         'label': '句法分析',
@@ -122,14 +116,8 @@ FEATURE_CONFIGS = {
         'thinking_level': 'low',
         'available_models': STANDARD_MODEL_OPTIONS,
     },
-    'review_read_aloud': {
-        'label': '复习朗读',
-        'description': '入口：复习页单词卡片与详情弹窗的朗读按钮。用于生成英语单词或短语的发音音频。',
-        'model': LIVE_MODEL,
-        'thinking_level': 'minimal',
-        'available_models': [LIVE_MODEL],
-    },
 }
+# 复习朗读（TTS）暂缓接入，接口返回“暂不可用”。
 
 
 def get_feature_configs():
@@ -151,7 +139,8 @@ def resolve_feature_config(feature: str, overrides: Optional[dict] = None) -> tu
     if isinstance(override, dict):
         custom_model = str(override.get('model') or '').strip()
         custom_thinking_level = str(override.get('thinking_level') or '').strip().lower()
-        if custom_model:
+        # 只接受该功能允许的模型（未配置 Key 的厂商不在列表里），其余覆盖值忽略
+        if custom_model in default_config['available_models']:
             model = custom_model
         if custom_thinking_level in THINKING_LEVELS:
             thinking_level = custom_thinking_level
@@ -159,34 +148,13 @@ def resolve_feature_config(feature: str, overrides: Optional[dict] = None) -> tu
     return model, thinking_level
 
 
-def _pcm_to_wav_bytes(audio_bytes: bytes, sample_rate: int = 24000) -> bytes:
-    buffer = io.BytesIO()
-    with wave.open(buffer, 'wb') as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(sample_rate)
-        wav_file.writeframes(audio_bytes)
-    return buffer.getvalue()
-
-
-def _normalize_live_audio_chunk(raw_chunk) -> bytes:
-    if isinstance(raw_chunk, bytes):
-        return raw_chunk
-    if isinstance(raw_chunk, bytearray):
-        return bytes(raw_chunk)
-    if isinstance(raw_chunk, str):
-        try:
-            return base64.b64decode(raw_chunk)
-        except Exception:
-            return raw_chunk.encode('utf-8')
-    return b''
-
+class ReadAloudUnavailable(Exception):
+    """朗读功能暂未接入新模型厂商。"""
 
 
 async def analyze_sentence_service(sentence: str, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> AnalysisResult:
     model, thinking_level = resolve_feature_config('analysis', config_overrides)
-    client = get_client(user_api_key)
-    
+
     prompt = f"""
     你是一位精通语言学和英语教学的专家 AI。请分析以下英语句子： "{sentence}"。
     目标受众是正在学习英语的学生，因此分析需要**清晰、准确且具有教育意义**。
@@ -239,23 +207,10 @@ async def analyze_sentence_service(sentence: str, user_api_key: Optional[str] = 
     """
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=AnalysisResult,
-                thinking_config=types.ThinkingConfig(
-                    include_thoughts=True,
-                    thinking_level=thinking_level
-                ) if thinking_level != 'minimal' else types.ThinkingConfig(thinking_level='minimal'),
-            )
+        result = await generate_json(
+            model=model, prompt=prompt, schema=AnalysisResult,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
-        
-        if not response.parsed:
-             raise ValueError("Empty response from Gemini")
-             
-        result = response.parsed
         # Match frontend logic: use corrected sentence if available
         if result.correction:
             result.englishSentence = result.correction.corrected
@@ -264,13 +219,12 @@ async def analyze_sentence_service(sentence: str, user_api_key: Optional[str] = 
             
         return result
     except Exception as e:
-        print(f"Gemini API Error: {e}")
+        print(f"Analysis LLM Error: {e}")
         raise Exception("无法分析该句子。请检查网络或 API Key 设置。")
 
 
 async def lookup_word_service(word: str, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> DictionaryResult:
     model, thinking_level = resolve_feature_config('dictionary', config_overrides)
-    client = get_client(user_api_key)
 
     prompt = f"""
     Act as a professional learner's dictionary specifically tailored for students preparing for **IELTS, TOEFL, and CET-6**.
@@ -308,23 +262,10 @@ async def lookup_word_service(word: str, user_api_key: Optional[str] = None, con
     """
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=DictionaryResult,
-                thinking_config=types.ThinkingConfig(
-                    include_thoughts=True,
-                    thinking_level=thinking_level
-                ) if thinking_level != 'minimal' else types.ThinkingConfig(thinking_level='minimal'),
-            )
+        return await generate_json(
+            model=model, prompt=prompt, schema=DictionaryResult,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
-        
-        if not response.parsed:
-             raise ValueError("Empty response from Gemini")
-        
-        return response.parsed
     except Exception as e:
         print(f"Dictionary API Error: {e}")
         raise Exception("无法查询该单词，请重试。")
@@ -332,7 +273,6 @@ async def lookup_word_service(word: str, user_api_key: Optional[str] = None, con
 
 async def evaluate_writing_service(text: str, mode: WritingMode, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> WritingResult:
     model, thinking_level = resolve_feature_config('writing', config_overrides)
-    client = get_client(user_api_key)
 
     mode_instructions = """
     **MODE: BASIC CORRECTION (基础纠错)**
@@ -366,7 +306,7 @@ async def evaluate_writing_service(text: str, mode: WritingMode, user_api_key: O
          - 'text': The NEW/IMPROVED text.
          - 'original': The ORIGINAL text that was replaced (or empty string if added).
          - 'reason': A specific, educational explanation in **Simplified Chinese**. Explain WHY the change improves the text (e.g., "Change 'happy' to 'elated' for better vocabulary", "Combine sentences for better flow").
-         - 'category': One of 'grammar', 'vocabulary', 'style', 'punctuation', 'collocation', 'flow'.
+         - 'category': One of 'grammar', 'vocabulary', 'style', 'punctuation', 'collocation' (use 'style' for flow/cohesion changes).
     
     **CRITICAL - PARAGRAPH PRESERVATION**: 
     - You MUST preserve all paragraph breaks and newlines (\\n) from the original text exactly as they are.
@@ -389,30 +329,11 @@ async def evaluate_writing_service(text: str, mode: WritingMode, user_api_key: O
     Return strictly JSON.
     """
     
-    # Define a partial schema for response to match WritingResult structure but without 'mode' which we set manually
-    class WritingResponseSchema(BaseModel):
-        generalFeedback: str
-        overall_comment: str
-        segments: List[WritingResult.model_fields['segments'].annotation]
-
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=WritingResult, # Using the full WritingResult schema, hoping Gemini fills 'mode' or we override it
-                thinking_config=types.ThinkingConfig(
-                    include_thoughts=True,
-                    thinking_level=thinking_level
-                ) if thinking_level != 'minimal' else types.ThinkingConfig(thinking_level='minimal'),
-            )
+        result = await generate_json(
+            model=model, prompt=prompt, schema=WritingResult,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
-
-        if not response.parsed:
-            raise ValueError("Empty response")
-            
-        result = response.parsed
         # Ensure mode matches request
         result.mode = mode
         return result
@@ -424,7 +345,6 @@ async def evaluate_writing_service(text: str, mode: WritingMode, user_api_key: O
 
 async def chat_service(request: ChatRequest, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> str:
     model, thinking_level = resolve_feature_config('chat', config_overrides)
-    client = get_client(user_api_key)
     context_instruction = ""
     if request.contextType == 'sentence':
          context_instruction = f'**当前正在分析的句子**: "{request.contextContent or "用户暂未输入句子"}"。'
@@ -434,7 +354,7 @@ async def chat_service(request: ChatRequest, user_api_key: Optional[str] = None,
          context_instruction = f'**当前正在润色的文章**: "{request.contextContent or "用户暂未输入文章"}"。'
 
     system_instruction = f"""
-        你是一个热情、专业的英语学习助教。你现在拥有访问 **Google 搜索** 的能力，可以提供最前沿、最地道的英语用法参考。
+        你是一个热情、专业的英语学习助教。你现在拥有**联网搜索**的能力，可以提供最前沿、最地道的英语用法参考。
         
         {context_instruction}
         
@@ -452,36 +372,21 @@ async def chat_service(request: ChatRequest, user_api_key: Optional[str] = None,
         8. **特殊指令**：如果用户询问类似 "pop us back" 这样的短语，请解释这是一种口语表达，核心是短语动词 "pop back" (迅速回去)，"us" 是宾语。
     """
     
-    # Reconstruct history for Gemini
-    # Gemini python SDK expects a slightly different history format if using chat.sendMessage
-    # But here we might just do a single turn generation with history context if we want to be stateless, 
-    # OR use the chat session. Given FastAPI is stateless, we should probably pass the history.
-    # However, the `google.genai` SDK `chats.create` creates a session. 
-    # We can manually construct the `contents` list from history + new message.
-    
-    contents = []
-    for msg in request.history:
-        # 🔥 关键修复：将 'assistant' 转换为 Gemini 期望的 'model'
-        role = 'model' if msg.role == 'assistant' else msg.role
-        contents.append(types.Content(role=role, parts=[types.Part(text=msg.content)]))
-    
-    # Add user's new message
-    contents.append(types.Content(role='user', parts=[types.Part(text=request.userMessage)]))
+    # FastAPI 无状态：每次带完整历史 + 新消息
+    messages = [ChatMessage(role=msg.role, content=msg.content) for msg in request.history]
+    messages.append(ChatMessage(role='user', content=request.userMessage))
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                thinking_config=types.ThinkingConfig(
-                    include_thoughts=True,
-                    thinking_level=thinking_level
-                ) if thinking_level != 'minimal' else types.ThinkingConfig(thinking_level='minimal'),
-            )
+        result = await generate_text(
+            model=model, messages=messages, system=system_instruction,
+            thinking_level=thinking_level, user_api_key=user_api_key, web_search=True,
         )
-        return response.text
+        text = result.text
+        # 联网引用不在正文里，按 Markdown 链接附在末尾（正文已含链接时跳过）
+        missing = [c for c in result.citations if c['url'] not in text]
+        if missing:
+            text += "\n\n**参考来源**\n" + "\n".join(f"- [{c['title']}]({c['url']})" for c in missing[:6])
+        return text
     except Exception as e:
         print(f"Chat API Error: {e}")
         raise Exception("聊天服务暂时不可用。")
@@ -490,7 +395,6 @@ async def chat_service(request: ChatRequest, user_api_key: Optional[str] = None,
 async def quick_lookup_service(word: str, context: str, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> QuickLookupResult:
     """快速上下文查词服务 - 给出单词在上下文中的释义和解释"""
     model, thinking_level = resolve_feature_config('quick_lookup', config_overrides)
-    client = get_client(user_api_key)
 
     prompt = f"""
     你是一位面向中文学习者的英语精读老师。请只分析目标词 "{word}" 在给定原句里的真实用法，不要泛泛介绍这个词或句子话题。
@@ -545,20 +449,10 @@ async def quick_lookup_service(word: str, context: str, user_api_key: Optional[s
 
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=QuickLookupResult,
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-            )
+        result = await generate_json(
+            model=model, prompt=prompt, schema=QuickLookupResult,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
-        
-        if not response.parsed:
-            raise ValueError("Empty response from Gemini")
-        
-        result = response.parsed
         result.word = word  # Ensure correct word is returned
         return result
     except Exception as e:
@@ -569,28 +463,15 @@ async def quick_lookup_service(word: str, context: str, user_api_key: Optional[s
 async def rapid_lookup_service(word: str, context: str, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> RapidLookupResult:
     """极速查词服务 - 极致简短的 Prompt 以提高响应速度"""
     model, thinking_level = resolve_feature_config('rapid_lookup', config_overrides)
-    client = get_client(user_api_key)
-    
-    # 使用更快的模型或配置
-    # 强制不使用 thinking 以减少延迟
+
+    # 极简提示词 + 默认关闭思考，优先延迟
     prompt = f"Word: {word}\nContext: {context}\nOutput: Concise Chinese meaning (m) and POS (p) in JSON."
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=RapidLookupResult,
-                # 尽量禁用所有额外开销
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-            )
+        return await generate_json(
+            model=model, prompt=prompt, schema=RapidLookupResult,
+            thinking_level=thinking_level, user_api_key=user_api_key, retries=0,
         )
-        
-        if not response.parsed:
-            raise ValueError("Empty response")
-        
-        return response.parsed
     except Exception as e:
         print(f"Rapid Lookup API Error: {e}")
         # 返回一个降级的响应
@@ -599,7 +480,6 @@ async def rapid_lookup_service(word: str, context: str, user_api_key: Optional[s
 async def translate_service(text: str, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> TranslateResult:
     """极速翻译服务 - 将英文句子翻译为地道的中文"""
     model, thinking_level = resolve_feature_config('translate', config_overrides)
-    client = get_client(user_api_key)
 
     system_instruction = """
     你是一个极速翻译助手。
@@ -616,21 +496,10 @@ async def translate_service(text: str, user_api_key: Optional[str] = None, confi
     wrapped_text = f"<translate_this>\n{text}\n</translate_this>"
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=wrapped_text,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=TranslateResult,
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-            )
+        return await generate_json(
+            model=model, prompt=wrapped_text, schema=TranslateResult, system=system_instruction,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
-        
-        if not response.parsed:
-            raise ValueError("Empty response from Gemini")
-        
-        return response.parsed
     except Exception as e:
         print(f"Translate API Error: {e}")
         return TranslateResult(translation="翻译失败")
@@ -638,7 +507,6 @@ async def translate_service(text: str, user_api_key: Optional[str] = None, confi
 async def translate_advanced_service(request: AdvancedTranslateRequest, user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> TranslateResult:
     """高级翻译服务 - 支持多语言切换与自定义 Prompt 指令"""
     model, thinking_level = resolve_feature_config('translate_advanced', config_overrides)
-    client = get_client(user_api_key)
 
     if request.source_lang == "auto" or request.target_lang == "auto":
         system_instruction = """
@@ -673,28 +541,18 @@ async def translate_advanced_service(request: AdvancedTranslateRequest, user_api
     prompt = f"<translate_this>\n{request.text}\n</translate_this>"
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=TranslateResult,
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-            )
+        return await generate_json(
+            model=model, prompt=prompt, schema=TranslateResult, system=system_instruction,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
-        
-        if not response.parsed:
-            raise ValueError("Empty response from Gemini")
-        
-        return response.parsed
     except Exception as e:
         print(f"Advanced Translate API Error: {e}")
         raise Exception("翻译失败，请重试。")
+
+
 async def generate_daily_summary_service(words: List[dict], user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> BlogSummaryResult:
-    """用 AI 结合 Google 搜索对当天的单词及来源链接进行串联总结 (结构化输出)"""
+    """用 AI 结合联网搜索对当天的单词及来源链接进行串联总结 (结构化输出)"""
     model, thinking_level = resolve_feature_config('daily_summary', config_overrides)
-    client = get_client(user_api_key)
 
     def extract_lookup(data) -> dict:
         payload = json.loads(data) if isinstance(data, str) else data
@@ -741,7 +599,7 @@ async def generate_daily_summary_service(words: List[dict], user_api_key: Option
     创作一期名为“英语沉浸视界”的**访谈实录**。你需要先展示极具设计感的全英文对话，再提供排版优雅的中文对照。
     
     **核心要求**:
-    1. **利用 Google 搜索 (CRITICAL)**: 
+    1. **利用联网搜索 (CRITICAL)**:
        - 必须搜索 URL（如果有），让嘉宾 (Guest) 的英文内容充满基于真实背景的深度和趣味。
     2. **Catchy Title**: 
        - [Emoji] + [中文主题标题]。Emoji 根据内容动态自选，严禁机械使用播客图标。标题仅中文。
@@ -762,24 +620,9 @@ async def generate_daily_summary_service(words: List[dict], user_api_key: Option
     """
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                response_mime_type="application/json",
-                response_schema=BlogSummaryResult,
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-            )
-        )
-        if response.parsed:
-            return response.parsed
-        
-        # Fallback if parsing fails
-        return BlogSummaryResult(
-            title="今日学习回顾 📖",
-            prologue="这是一份基于你今日学习词汇自动生成的总结。",
-            content=response.text.strip() if response.text else "今天学习了这些词，要继续加油哦！"
+        return await generate_json(
+            model=model, prompt=prompt, schema=BlogSummaryResult,
+            thinking_level=thinking_level, user_api_key=user_api_key, web_search=True,
         )
     except Exception as e:
         print(f"Summary Generation Error: {e}")
@@ -792,7 +635,6 @@ async def generate_daily_summary_service(words: List[dict], user_api_key: Option
 async def generate_review_article_service(words: List[dict], user_api_key: Optional[str] = None, config_overrides: Optional[dict] = None) -> ReviewArticle:
     """为 FSRS 复习模式生成每日趣味文章 (播客、辩论、采访、博客等)"""
     model, thinking_level = resolve_feature_config('review_article', config_overrides)
-    client = get_client(user_api_key)
 
     def extract_lookup(data) -> dict:
         payload = json.loads(data) if isinstance(data, str) else data
@@ -862,23 +704,9 @@ async def generate_review_article_service(words: List[dict], user_api_key: Optio
     """
 
     try:
-        response = await client.aio.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=ReviewArticle,
-                thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-            )
-        )
-        if response.parsed:
-            return response.parsed
-        
-        return ReviewArticle(
-            title="今日单词复习",
-            content="文章生成失败，但你可以直接在此复习你的单词列表。",
-            article_type=article_type_code,
-            words_json=[]
+        return await generate_json(
+            model=model, prompt=prompt, schema=ReviewArticle,
+            thinking_level=thinking_level, user_api_key=user_api_key,
         )
     except Exception as e:
         print(f"Review Generation Error: {e}")
@@ -895,60 +723,5 @@ async def synthesize_review_read_aloud_service(
     user_api_key: Optional[str] = None,
     config_overrides: Optional[dict] = None
 ) -> bytes:
-    normalized_text = " ".join((text or "").strip().split())
-    if not normalized_text:
-        raise ValueError("朗读内容不能为空。")
-    if len(normalized_text) > 120:
-        raise ValueError("朗读内容过长，请控制在 120 个字符以内。")
-
-    model, thinking_level = resolve_feature_config('review_read_aloud', config_overrides)
-    client = get_client(user_api_key)
-
-    config = types.LiveConnectConfig(
-        response_modalities=[types.Modality.AUDIO],
-        system_instruction=types.Content(
-            parts=[
-                types.Part(
-                    text=(
-                        "You are a pronunciation coach for English learners. "
-                        "Read the provided English word or short phrase once in a clear, natural American English voice. "
-                        "Do not add explanations, translations, or extra words."
-                    )
-                )
-            ]
-        ),
-        thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-    )
-
-    audio_chunks: List[bytes] = []
-
-    try:
-        async with client.aio.live.connect(model=model, config=config) as session:
-            await session.send_realtime_input(
-                text=f"Read this exactly once with audio only: {normalized_text}"
-            )
-
-            async for response in session.receive():
-                content = getattr(response, 'server_content', None)
-                if not content:
-                    continue
-
-                model_turn = getattr(content, 'model_turn', None)
-                if model_turn and getattr(model_turn, 'parts', None):
-                    for part in model_turn.parts:
-                        inline_data = getattr(part, 'inline_data', None)
-                        if inline_data and getattr(inline_data, 'data', None):
-                            chunk = _normalize_live_audio_chunk(inline_data.data)
-                            if chunk:
-                                audio_chunks.append(chunk)
-
-                if getattr(content, 'turn_complete', False) or getattr(content, 'generation_complete', False):
-                    break
-    except Exception as e:
-        print(f"Gemini Live Read Aloud Error: {e}")
-        raise Exception("朗读音频生成失败，请检查网络或 API Key 设置。")
-
-    if not audio_chunks:
-        raise Exception("模型没有返回可播放的音频。")
-
-    return _pcm_to_wav_bytes(b"".join(audio_chunks))
+    """复习朗读：原 Gemini Live 语音已停用，DeepSeek TTS 暂缓接入。"""
+    raise ReadAloudUnavailable("朗读功能升级中，暂不可用。")

@@ -1,13 +1,14 @@
 import type { ThinkingLevel, UserFeatureLLMOverrides } from '@/types';
 
-export const API_KEY_STORAGE_KEY = 'smash_gemini_api_key'; // pragma: allowlist secret (localStorage键名)
-export const LLM_OVERRIDES_STORAGE_KEY = 'smash_gemini_llm_overrides';
+export const API_KEY_STORAGE_KEY = 'smash_llm_api_key'; // pragma: allowlist secret (localStorage键名)
+export const LLM_OVERRIDES_STORAGE_KEY = 'smash_llm_overrides';
 
 export const THINKING_LEVEL_OPTIONS: ThinkingLevel[] = ['default', 'minimal', 'low', 'medium', 'high'];
 export const MODEL_OPTIONS = [
+  'deepseek-flash',
+  'deepseek-v4-pro',
   'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.1-flash-live-preview'
+  'gemini-3.1-flash-lite-preview'
 ] as const;
 
 const VALID_MODELS = new Set<string>(MODEL_OPTIONS);

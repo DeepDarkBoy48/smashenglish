@@ -19,9 +19,10 @@ interface ApiKeyModalProps {
 }
 
 const MODEL_LABELS: Record<(typeof MODEL_OPTIONS)[number], string> = {
+  'deepseek-flash': 'DeepSeek V4.1 Flash',
+  'deepseek-v4-pro': 'DeepSeek V4 Pro',
   'gemini-3-flash-preview': 'Gemini 3 Flash',
-  'gemini-3.1-flash-lite-preview': 'Gemini 3.1 Flash Lite',
-  'gemini-3.1-flash-live-preview': 'Gemini 3.1 Flash Live'
+  'gemini-3.1-flash-lite-preview': 'Gemini 3.1 Flash Lite'
 };
 
 export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => {
@@ -142,7 +143,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
             <section className="rounded-3xl border border-black/5 bg-[#f8fafc] p-4 dark:border-white/5 dark:bg-white/[0.03]">
               <div className="flex items-center gap-2 text-sm font-semibold text-gray-700 dark:text-white/70">
                 <Key className="h-4 w-4" />
-                Gemini API Key
+                模型 API Key
               </div>
               <input
                 type="password"
@@ -151,7 +152,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
                   setApiKey(e.target.value);
                   setIsSaved(false);
                 }}
-                placeholder="在此输入您的 Gemini API Key..."
+                placeholder="DeepSeek 或 Gemini Key，需与所选模型同一厂商"
                 className="mt-3 w-full rounded-2xl border border-black/10 bg-white px-4 py-3 text-sm font-mono outline-none transition focus:border-black focus:ring-2 focus:ring-black/5 dark:border-white/10 dark:bg-white/5 dark:text-white dark:focus:border-white/30 dark:focus:ring-white/10"
               />
               <p className="mt-3 flex items-center gap-1 text-[11px] leading-relaxed text-gray-500 dark:text-white/45">

@@ -10,14 +10,14 @@ const instance = axios.create({
 // Request interceptor
 instance.interceptors.request.use(
   (config) => {
-    const geminiKey = getStoredApiKey();
-    if (geminiKey) {
-      config.headers["X-Gemini-API-Key"] = geminiKey;
+    const llmKey = getStoredApiKey();
+    if (llmKey) {
+      config.headers["X-LLM-API-Key"] = llmKey;
     }
 
     const llmOverrides = getStoredLlmOverrides();
     if (Object.keys(llmOverrides).length > 0) {
-      config.headers["X-Gemini-Feature-Config"] = JSON.stringify(llmOverrides);
+      config.headers["X-LLM-Feature-Config"] = JSON.stringify(llmOverrides);
     }
     return config;
   },

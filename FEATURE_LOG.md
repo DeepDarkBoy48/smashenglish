@@ -1,5 +1,23 @@
 # Feature Log
 
+## 2026-12-03
+
+- Summary: 原 Gemini 项目额度用完，AI 默认改走 DeepSeek；新增模型适配层，同时兼容 OpenAI 协议与 Gemini，按模型名路由，换厂商只改环境变量。
+
+### Features
+
+- 新增 `llm_provider.py`：`gemini-*` 走 Google 原生 SDK，其余走 OpenAI 兼容协议（DeepSeek）；统一 Pydantic 校验结构化输出并重试。
+- `gemini.py` 更名 `ai_service.py`，10 个文本功能（句法、词典、写作、助教、查词、翻译、每日总结、复习文章）迁移，助教与每日总结用各家联网搜索并附来源。
+- 默认模型 `deepseek-flash`，可选 `deepseek-v4-pro` 与（配置 Key 后）Gemini；`LLM_DEFAULT_MODEL`/`LLM_LITE_MODEL` 可整体切换；未配置厂商的模型覆盖被忽略。
+- 前端请求头改为 `X-LLM-API-Key`/`X-LLM-Feature-Config`，本地存储键改名，模型选项同步，慢功能超时放宽。
+- 复习朗读暂缓，接口返回 503。
+
+### Files
+
+- my-fastapi-app/llm_provider.py / ai_service.py / main.py / requirements.txt / docker-compose.yml / Dockerfile.runtime / .env.example / scripts/
+- smash-english-standalone/src/utils/ / services/ / components/ApiKeyModal.tsx
+- docs/ / WORK.md / README.md / CLAUDE.md / AGENTS.md
+
 ## 2026-11-01
 
 - Commit: fcc3001

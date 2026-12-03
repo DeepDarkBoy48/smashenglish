@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException, Header, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Annotated, Optional, List
 import os
-import gemini
+import ai_service
 from database import DB_CONFIG, get_db_connection
 import json
 from datetime import date, datetime, timedelta, timezone
@@ -523,15 +523,16 @@ def format_saved_word(row):
 
 
 
-async def get_user_api_key(x_gemini_api_key: Annotated[Optional[str], Header()] = None):
-    return x_gemini_api_key
+async def get_user_api_key(x_llm_api_key: Annotated[Optional[str], Header()] = None):
+    """用户在前端自带的模型 Key（X-LLM-API-Key）；为空时用服务端 DEEPSEEK_API_KEY。"""
+    return x_llm_api_key
 
 
-async def get_llm_config_overrides(x_gemini_feature_config: Annotated[Optional[str], Header()] = None):
-    if not x_gemini_feature_config:
+async def get_llm_config_overrides(x_llm_feature_config: Annotated[Optional[str], Header()] = None):
+    if not x_llm_feature_config:
         return {}
     try:
-        payload = json.loads(x_gemini_feature_config)
+        payload = json.loads(x_llm_feature_config)
         return payload if isinstance(payload, dict) else {}
     except Exception:
         return {}
@@ -540,7 +541,7 @@ async def get_llm_config_overrides(x_gemini_feature_config: Annotated[Optional[s
 
 @app.get("/fastapi/llm-configs", response_model=FeatureLLMConfigResponse)
 async def get_llm_configs():
-    return FeatureLLMConfigResponse(features=gemini.get_feature_configs())
+    return FeatureLLMConfigResponse(features=ai_service.get_feature_configs())
 
 
 @app.post("/fastapi/analyze", response_model=AnalysisResult)
@@ -550,7 +551,7 @@ async def analyze_sentence(
     llm_config_overrides: dict = Depends(get_llm_config_overrides)
 ):
     try:
-        result = await gemini.analyze_sentence_service(request.sentence, user_api_key, llm_config_overrides)
+        result = await ai_service.analyze_sentence_service(request.sentence, user_api_key, llm_config_overrides)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -562,7 +563,7 @@ async def lookup_word(
     llm_config_overrides: dict = Depends(get_llm_config_overrides)
 ):
     try:
-        result = await gemini.lookup_word_service(request.word, user_api_key, llm_config_overrides)
+        result = await ai_service.lookup_word_service(request.word, user_api_key, llm_config_overrides)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -574,7 +575,7 @@ async def evaluate_writing(
     llm_config_overrides: dict = Depends(get_llm_config_overrides)
 ):
     try:
-        result = await gemini.evaluate_writing_service(request.text, request.mode, user_api_key, llm_config_overrides)
+        result = await ai_service.evaluate_writing_service(request.text, request.mode, user_api_key, llm_config_overrides)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -586,7 +587,7 @@ async def chat(
     llm_config_overrides: dict = Depends(get_llm_config_overrides)
 ):
     try:
-        response_text = await gemini.chat_service(request, user_api_key, llm_config_overrides)
+        response_text = await ai_service.chat_service(request, user_api_key, llm_config_overrides)
         return ChatResponse(response=response_text)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -600,7 +601,7 @@ async def quick_lookup(
 ):
     """快速上下文查词 - 返回词条并自动保存到数据库"""
     try:
-        result = await gemini.quick_lookup_service(request.word, request.context, user_api_key, llm_config_overrides)
+        result = await ai_service.quick_lookup_service(request.word, request.context, user_api_key, llm_config_overrides)
         # 保存完成后才返回；同步驱动放到工作线程，避免阻塞其他请求。
         await run_in_threadpool(save_word_to_db,
             request.word, 
@@ -622,7 +623,7 @@ async def rapid_lookup(
 ):
     """极简上下文查词 - 极致速度 (不保存数据库)"""
     try:
-        result = await gemini.rapid_lookup_service(request.word, request.context, user_api_key, llm_config_overrides)
+        result = await ai_service.rapid_lookup_service(request.word, request.context, user_api_key, llm_config_overrides)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -635,7 +636,7 @@ async def translate_endpoint(
 ):
     """极速翻译接口"""
     try:
-        result = await gemini.translate_service(request.text, user_api_key, llm_config_overrides)
+        result = await ai_service.translate_service(request.text, user_api_key, llm_config_overrides)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -648,7 +649,7 @@ async def translate_advanced_endpoint(
 ):
     """高级翻译接口 - 支持多语言与自定义指令"""
     try:
-        result = await gemini.translate_advanced_service(request, user_api_key, llm_config_overrides)
+        result = await ai_service.translate_advanced_service(request, user_api_key, llm_config_overrides)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -661,7 +662,7 @@ async def review_read_aloud(
     llm_config_overrides: dict = Depends(get_llm_config_overrides)
 ):
     try:
-        audio_bytes = await gemini.synthesize_review_read_aloud_service(
+        audio_bytes = await ai_service.synthesize_review_read_aloud_service(
             request.text,
             user_api_key,
             llm_config_overrides
@@ -671,6 +672,8 @@ async def review_read_aloud(
             media_type="audio/wav",
             headers={"Content-Disposition": 'inline; filename="review-read-aloud.wav"'}
         )
+    except ai_service.ReadAloudUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -859,7 +862,7 @@ async def summarize_daily_note(
         words = await run_in_threadpool(load_summary_words, note_id)
         if not words:
             raise HTTPException(status_code=400, detail="No words to summarize")
-        blog_result = await gemini.generate_daily_summary_service(words, user_api_key, llm_config_overrides)
+        blog_result = await ai_service.generate_daily_summary_service(words, user_api_key, llm_config_overrides)
         await run_in_threadpool(save_daily_summary, note_id, blog_result)
         return {'status': 'success', 'title': blog_result.title,
                 'summary': blog_result.prologue, 'content': blog_result.content}

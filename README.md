@@ -19,9 +19,9 @@
 
 **架构设计与工程化：**
 这是一个典型的现代全栈应用，设计理念为**前后端彻底分离、API 优先、AI 深度解耦**。
-- **全栈隔离与演进**：通过 Monorepo 统一管理。前端基于最新的 React 19 和 Vite 7 追求极致的构建与渲染速度；后端则选择 Python 的 FastAPI，利用其原生异步能力极大提升了对 LLM（Gemini）接口调用的吞吐率。
+- **全栈隔离与演进**：通过 Monorepo 统一管理。前端基于最新的 React 19 和 Vite 7 追求极致的构建与渲染速度；后端则选择 Python 的 FastAPI，利用其原生异步能力极大提升了对 LLM（DeepSeek / Gemini，适配层按模型路由）接口调用的吞吐率。
 - **透明的存储层**：采用 MySQL 作为自建存储，放弃沉重的 ORM，使用原生 PyMySQL + Python Dictionaries，对复杂的单词来源（视频、阅读、日记等多对多追溯）与 FSRS 调度状态保持最细粒度的控制力。
-- **AI 业务编排**：后端的 `gemini.py` 扮演 AI Agent 角色，将复杂的 Prompt 工程（如语法分析模板、写作润色模板、词频串写文章模板）封装为标准的 RESTful API 供前端直接消费。
+- **AI 业务编排**：后端的 `ai_service.py`（经 `llm_provider.py` 适配层调用模型）扮演 AI Agent 角色，将复杂的 Prompt 工程（如语法分析模板、写作润色模板、词频串写文章模板）封装为标准的 RESTful API 供前端直接消费。
 
 ## 2. 完整功能清单 (Feature List)
 
@@ -37,7 +37,7 @@
 | | **视频全托管学习** | 支持填入 YouTube 等视频链接，并导入/解析对应的 SRT 英语字幕，一边看一边交互式查词。 | `video_notebooks` 表设计分离 `video_url` 和巨大的 `srt_content`。 |
 | | **每日英语随伴 (日记)** | 以天为单位的 Markdown 笔记/日记。记录当天的想法与所见所闻，系统自动计算词数并记录轨迹。 | `daily_notes` 以 `day` 字段作为唯一键，支持文本富文本渲染。 |
 | **🤖 AI 智能工具集** | **AI 极速 / 高级翻译** | 支持选中任意长短文本一键极速翻译；支持补充自定 Prompt 实现语气定制翻译。 | 提供 `translate_endpoint` 与 `translate_advanced_endpoint` 分离逻辑。 |
-| | **长句语法深度拆解** | 对于看不懂的长难句，AI 提供包含主谓宾、从句、时态等细颗粒度的结构分析。 | `analyze_sentence` 利用 Gemini structured outputs (Pydantic models)。 |
+| | **长句语法深度拆解** | 对于看不懂的长难句，AI 提供包含主谓宾、从句、时态等细颗粒度的结构分析。 | `analyze_sentence` Pydantic Schema 约束 + 校验的结构化输出。 |
 | | **英文写作润色与评估** | 在每日笔记中写完英文，可呼出 AI，从词汇、语法、地道程度进行打分并给出修改建议。 | `evaluate_writing` 能够结构化输出评语和润色对比。 |
 | | **AI 自由对话** | 基于当前语境随时唤起 ChatGPT 风格的自由侧边栏对话以探讨英语问题。 | 简单的 `chat` 接口，透传 System Prompt + User Query。 |
 | | **每日笔记全自动摘要** | 当用户写完很长的笔记/摘录后，一键生成全局摘要与标题。 | `summarize_daily_note`：更新日记的 title 与 summary 字段。 |
@@ -51,7 +51,7 @@
 - 前端（主线）: React 19 + TypeScript + Vite 7 + Tailwind CSS 4
 - 前端（旧版）: React 18 + TypeScript + Vite 6 + Tailwind CSS 4
 - 后端: FastAPI + Pydantic + PyMySQL
-- AI: Google Gemini（`@google/genai` / `google-genai`）
+- AI: DeepSeek（`openai` SDK，OpenAI 兼容协议）+ Google Gemini（`google-genai`），由 `llm_provider.py` 统一适配
 - 数据库: MySQL（远程或 Docker 网络内 MySQL）
 
 ## 4. 仓库结构
@@ -65,7 +65,8 @@ smashenglish/
 ├── my-fastapi-app/                   # FastAPI 后端
 │   ├── main.py                       # API 入口
 │   ├── schemas.py                    # 请求/响应模型
-│   ├── gemini.py                     # AI 业务逻辑
+│   ├── ai_service.py                 # AI 业务逻辑
+│   ├── llm_provider.py               # 模型厂商适配层
 │   ├── migrate_db.py                 # 数据库迁移脚本
 │   └── requirements.txt
 ├── smash-english-standalone/         # 当前主线前端（推荐）

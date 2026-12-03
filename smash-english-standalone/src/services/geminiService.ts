@@ -31,11 +31,11 @@ export const analyzeSentenceService = (sentence: string): Promise<AnalysisResult
 };
 
 export const lookupWordService = (word: string): Promise<DictionaryResult> => {
-  return request.post('/fastapi/lookup', { word }) as Promise<DictionaryResult>;
+  return request.post('/fastapi/lookup', { word }, { timeout: 60000 }) as Promise<DictionaryResult>;
 };
 
 export const evaluateWritingService = (text: string, mode: WritingMode): Promise<WritingResult> => {
-  return request.post('/fastapi/writing', { text, mode }) as Promise<WritingResult>;
+  return request.post('/fastapi/writing', { text, mode }, { timeout: 90000 }) as Promise<WritingResult>;
 };
 
 export const getChatResponseService = async (
@@ -49,12 +49,12 @@ export const getChatResponseService = async (
     contextContent,
     userMessage,
     contextType
-  }) as { response: string };
+  }, { timeout: 90000 }) as { response: string };
   return result.response;
 };
 
 export const quickLookupService = (word: string, context: string, url?: string, reading_id?: number, video_id?: number): Promise<QuickLookupResult> => {
-  return request.post('/fastapi/quick-lookup', { word, context, url, reading_id, video_id }) as Promise<QuickLookupResult>;
+  return request.post('/fastapi/quick-lookup', { word, context, url, reading_id, video_id }, { timeout: 45000 }) as Promise<QuickLookupResult>;
 };
 
 export const translateService = (text: string): Promise<TranslateResult> => {
@@ -66,7 +66,7 @@ export const translateAdvancedService = (data: {
   source_lang: string; 
   target_lang: string; 
 }): Promise<TranslateResult> => {
-  return request.post('/fastapi/translate-advanced', data) as Promise<TranslateResult>;
+  return request.post('/fastapi/translate-advanced', data, { timeout: 45000 }) as Promise<TranslateResult>;
 };
 
 export const getFeatureLlmConfigsService = (): Promise<FeatureLLMConfigResponse> => {
@@ -98,7 +98,7 @@ export const getNoteDetailService = (noteId: number): Promise<NoteDetailResponse
 };
 
 export const summarizeDailyNoteService = (noteId: number): Promise<{ title: string, summary: string, content: string }> => {
-  return request.post(`/fastapi/daily-notes/${noteId}/summarize`) as Promise<{ title: string, summary: string, content: string }>;
+  return request.post(`/fastapi/daily-notes/${noteId}/summarize`, undefined, { timeout: 180000 }) as Promise<{ title: string, summary: string, content: string }>;
 };
 
 export const deleteSavedWordService = (wordId: number): Promise<any> => {

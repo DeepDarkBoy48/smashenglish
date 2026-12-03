@@ -54,7 +54,7 @@ class PerformanceTests(unittest.IsolatedAsyncioTestCase):
              patch.object(main, 'ensure_v2_payload', return_value={}), \
              patch.object(main, 'get_note_encounters', return_value=[encounter]), \
              patch.object(main, 'save_daily_summary') as save, \
-             patch.object(main.gemini, 'generate_daily_summary_service', side_effect=generate):
+             patch.object(main.ai_service, 'generate_daily_summary_service', side_effect=generate):
             response = await main.summarize_daily_note(1, None, {})
             self.assertEqual(response['status'], 'success')
             save.assert_called_once_with(1, result)
@@ -65,7 +65,7 @@ class PerformanceTests(unittest.IsolatedAsyncioTestCase):
         saved_by = []
         request = SimpleNamespace(word='word', context='context', url=None, reading_id=None, video_id=None)
         result = SimpleNamespace(model_dump=lambda: {})
-        with patch.object(main.gemini, 'quick_lookup_service', new=AsyncMock(return_value=result)), \
+        with patch.object(main.ai_service, 'quick_lookup_service', new=AsyncMock(return_value=result)), \
              patch.object(main, 'save_word_to_db', side_effect=lambda *args: saved_by.append(threading.get_ident())):
             await main.quick_lookup(request, None, {})
         self.assertNotEqual(saved_by, [loop_thread])

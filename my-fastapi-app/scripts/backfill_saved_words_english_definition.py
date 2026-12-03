@@ -24,9 +24,9 @@ APP_DIR = SCRIPT_DIR.parent
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-import gemini  # noqa: E402
+import ai_service  # noqa: E402
 import main  # noqa: E402
-from google.genai import types  # noqa: E402
+from llm_provider import generate_json  # noqa: E402
 
 
 class EnglishDefinitionResult(BaseModel):
@@ -45,7 +45,7 @@ def parse_args() -> argparse.Namespace:
         "--thinking-level",
         default="minimal",
         choices=["minimal", "low", "medium", "high"],
-        help="Gemini thinking level."
+        help="LLM thinking level (minimal = thinking disabled)."
     )
     return parser.parse_args()
 
@@ -85,22 +85,17 @@ Context meaning in Chinese: {context_meaning}
 Sentence context: {context}
 """.strip()
 
-    response = await client.aio.models.generate_content(
-        model=gemini.DEFAULT_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=EnglishDefinitionResult,
-            thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-        ),
+    result = await generate_json(
+        model=ai_service.DEFAULT_MODEL,
+        prompt=prompt,
+        schema=EnglishDefinitionResult,
+        thinking_level=thinking_level,
     )
-    if not response.parsed:
-        raise ValueError("Empty response from Gemini")
-    return str(response.parsed.englishDefinition or "").strip()
+    return str(result.englishDefinition or "").strip()
 
 
 async def process(args: argparse.Namespace) -> None:
-    client = gemini.get_client()
+    client = None  # 适配层内部管理客户端，保留参数位兼容下方调用
     connection = main.get_db_connection()
     stats = {
         "rows_scanned": 0,

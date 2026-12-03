@@ -1,5 +1,5 @@
 # Feature索引
 
-| Feature | 内容 | 状态 |
-| --- | --- | --- |
-| [F001](F001-migration-performance-release/simple-spec.md) | Work整理、性能改进与发布 | 已部署，待用户反馈（7/8） |
+| 编号 | 名称 | 状态 | 备注 |
+| --- | --- | --- | --- |
+| [F001](F001-migration-performance-release/simple-spec.md) | Work整理、性能与发布 | pending-acceptance | 已部署；追加 Gemini 换 DeepSeek 本地完成待发布 |
