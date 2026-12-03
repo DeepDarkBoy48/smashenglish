@@ -28,6 +28,10 @@
 
 ## 模型密钥（2026-12 起 DeepSeek）
 
-服务器`/root/smashenglish/my-fastapi-app/.env`（root-only，chmod 600，不进Git）写入`DEEPSEEK_API_KEY=…`，`GEMINI_API_KEY`可选：原Key所在项目预付额度已用完，充值或换Key后填入，界面才出现Gemini模型。docker compose读取同目录.env注入容器环境变量，代码只从环境变量读取。整体切到Gemini设`LLM_DEFAULT_MODEL`/`LLM_LITE_MODEL`；换其他OpenAI兼容厂商设`LLM_BASE_URL`。
+正式容器不用compose启动，环境变量来自发布目录的root-only文件（chmod 600，不进Git），当前为`/root/work-app-releases/20261203T0158Z/fastapi.env`，用`docker run --env-file`注入；含`DEEPSEEK_API_KEY`和DB_*。下次发布复制该文件到新发布目录再改。`GEMINI_API_KEY`可选：原Key所在项目预付额度已用完，充值或换Key后填入，界面才出现Gemini模型。docker compose读取同目录.env注入容器环境变量，代码只从环境变量读取。整体切到Gemini设`LLM_DEFAULT_MODEL`/`LLM_LITE_MODEL`；换其他OpenAI兼容厂商设`LLM_BASE_URL`。
 
-本次新增openai依赖（google-genai保留），requirements已变化，必须用标准Dockerfile全量构建，不能用Dockerfile.runtime复用旧镜像。上线后用`scripts/smoke_llm.py`或页面真实点一次查词/翻译确认；复习朗读当前固定返回503。
+2026-12-03已按此发布：新增openai依赖（google-genai保留），requirements已变化，必须用标准Dockerfile全量构建，不能用Dockerfile.runtime复用旧镜像。上线后用`scripts/smoke_llm.py`或页面真实点一次查词/翻译确认；复习朗读当前固定返回503。
+
+注意：`/fastapi/quick-lookup`会把查到的词自动存入生词本，线上冒烟只用句法分析、翻译、极速查词等不写库的接口。
+
+2026-12-03回滚点：`my-fastapi-container-before-20261203-3c4425b6`、`smash-english-container-before-20261203-3c4425b6`（已停止、重启策略no），业务库快照`db-before.sql.gz`在同一发布目录。
